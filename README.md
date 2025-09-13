@@ -1,0 +1,2 @@
+# Hashtag-Fetcher-Use-Python-to-fetch-trending-hashtags-using-social-media-APIs
+The Hashtag Fetcher is a Python-based project that connects to social media APIs (like Twitter/X) to retrieve trending hashtags. It helps users analyze what topics are currently popular worldwide or in a specific region. The program displays the top trends hashtags along with tweet volumes and can export results to a CSV file for further analysis.
