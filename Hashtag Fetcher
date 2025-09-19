@@ -1,0 +1,55 @@
+import requests
+import csv
+
+# Replace with your own Bearer Token from Twitter Developer Portal
+BEARER_TOKEN = "YOUR_TWITTER_BEARER_TOKEN"
+
+def fetch_recent_hashtags(query="#", max_results=50):
+    """
+    Fetch hashtags from recent tweets (Twitter API v2).
+    Free-tier compatible.
+    """
+    url = "https://api.twitter.com/2/tweets/search/recent"
+    headers = {"Authorization": f"Bearer {BEARER_TOKEN}"}
+    params = {
+        "query": query,                # search for tweets with hashtags
+        "max_results": max_results,    # max 100 per request
+        "tweet.fields": "entities"     # include entities (hashtags, mentions, etc.)
+    }
+
+    response = requests.get(url, headers=headers, params=params)
+
+    if response.status_code != 200:
+        print("❌ Error fetching data:", response.status_code, response.text)
+        return []
+
+    tweets = response.json().get("data", [])
+    hashtags = []
+
+    for tweet in tweets:
+        entities = tweet.get("entities", {})
+        for tag in entities.get("hashtags", []):
+            hashtags.append("#" + tag["tag"])
+
+    # Remove duplicates and return
+    return list(set(hashtags))
+
+def save_to_csv(hashtags, filename="recent_hashtags.csv"):
+    with open(filename, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Hashtag"])
+        for h in hashtags:
+            writer.writerow([h])
+
+if __name__ == "__main__":
+    hashtags = fetch_recent_hashtags()
+
+    if hashtags:
+        print("🔝 Sample Hashtags Found:")
+        for h in hashtags[:10]:   # show top 10
+            print(h)
+        
+        save_to_csv(hashtags)
+        print("\n✅ Hashtags saved to recent_hashtags.csv")
+    else:
+        print("⚠ No hashtags found or API access issue.")
