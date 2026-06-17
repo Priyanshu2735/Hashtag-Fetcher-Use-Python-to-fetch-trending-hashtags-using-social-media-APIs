@@ -1,14 +1,22 @@
-import requests
 import csv
+import argparse
+import json
+import re
+from pathlib import Path
 
 # Replace with your own Bearer Token from Twitter Developer Portal
 BEARER_TOKEN = "YOUR_TWITTER_BEARER_TOKEN"
+HASHTAG_PATTERN = re.compile(r"(?<!\w)#([A-Za-z0-9_]+)")
+TEXT_FIELDS = ("text", "full_text", "tweet_text", "raw_text", "content")
+WRAPPER_KEYS = ("tweets", "items", "data", "results", "posts")
 
 def fetch_recent_hashtags(query="#", max_results=50):
     """
     Fetch hashtags from recent tweets (Twitter API v2).
     Free-tier compatible.
     """
+    import requests
+
     url = "https://api.twitter.com/2/tweets/search/recent"
     headers = {"Authorization": f"Bearer {BEARER_TOKEN}"}
     params = {
@@ -17,7 +25,7 @@ def fetch_recent_hashtags(query="#", max_results=50):
         "tweet.fields": "entities"     # include entities (hashtags, mentions, etc.)
     }
 
-    response = requests.get(url, headers=headers, params=params)
+    response = requests.get(url, headers=headers, params=params, timeout=30)
 
     if response.status_code != 200:
         print("❌ Error fetching data:", response.status_code, response.text)
@@ -31,8 +39,99 @@ def fetch_recent_hashtags(query="#", max_results=50):
         for tag in entities.get("hashtags", []):
             hashtags.append("#" + tag["tag"])
 
-    # Remove duplicates and return
-    return list(set(hashtags))
+    return dedupe_hashtags(hashtags)
+
+def iter_export_records(path):
+    suffix = path.suffix.lower()
+
+    if suffix == ".csv":
+        with path.open(newline="", encoding="utf-8") as f:
+            yield from csv.DictReader(f)
+        return
+
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return
+
+    if suffix == ".jsonl":
+        for line in text.splitlines():
+            if line.strip():
+                record = json.loads(line)
+                if isinstance(record, dict):
+                    yield record
+        return
+
+    yield from unwrap_records(json.loads(text))
+
+def unwrap_records(value):
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                yield item
+        return
+
+    if isinstance(value, dict):
+        for key in WRAPPER_KEYS:
+            wrapped = value.get(key)
+            if isinstance(wrapped, list):
+                yield from unwrap_records(wrapped)
+                return
+        yield value
+
+def normalize_hashtag(value):
+    tag = str(value).strip().lstrip("#")
+    if not tag:
+        return ""
+    return "#" + tag
+
+def dedupe_hashtags(hashtags):
+    deduped = {}
+    for hashtag in hashtags:
+        normalized = normalize_hashtag(hashtag)
+        if normalized:
+            deduped.setdefault(normalized.lower(), normalized)
+    return sorted(deduped.values(), key=str.lower)
+
+def hashtags_from_text(text):
+    return [normalize_hashtag(match.group(1)) for match in HASHTAG_PATTERN.finditer(text)]
+
+def hashtags_from_entities(record):
+    entities = record.get("entities")
+    if not isinstance(entities, dict):
+        return []
+
+    hashtags = []
+    for item in entities.get("hashtags", []):
+        if isinstance(item, dict):
+            tag = item.get("tag") or item.get("text")
+            if tag:
+                hashtags.append(normalize_hashtag(tag))
+        elif isinstance(item, str):
+            hashtags.append(normalize_hashtag(item))
+    return hashtags
+
+def hashtags_from_record(record):
+    hashtags = []
+    raw_hashtags = record.get("hashtags")
+    if isinstance(raw_hashtags, list):
+        hashtags.extend(normalize_hashtag(tag) for tag in raw_hashtags)
+    elif isinstance(raw_hashtags, str):
+        hashtags.extend(hashtags_from_text(raw_hashtags))
+
+    hashtags.extend(hashtags_from_entities(record))
+
+    for field in TEXT_FIELDS:
+        value = record.get(field)
+        if isinstance(value, str):
+            hashtags.extend(hashtags_from_text(value))
+
+    return [tag for tag in hashtags if tag]
+
+def load_hashtags_from_export(path):
+    hashtags = []
+    for record in iter_export_records(path):
+        hashtags.extend(hashtags_from_record(record))
+    return dedupe_hashtags(hashtags)
 
 def save_to_csv(hashtags, filename="recent_hashtags.csv"):
     with open(filename, "w", newline="", encoding="utf-8") as f:
@@ -41,15 +140,28 @@ def save_to_csv(hashtags, filename="recent_hashtags.csv"):
         for h in hashtags:
             writer.writerow([h])
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Fetch hashtags from X or a local tweet export.")
+    parser.add_argument("--input", type=Path, help="TweetClaw JSON, JSONL, or CSV export to scan")
+    parser.add_argument("--output", default="recent_hashtags.csv", help="CSV file to write")
+    parser.add_argument("--query", default="#", help="Twitter API search query")
+    parser.add_argument("--max-results", type=int, default=50, help="Maximum recent tweets to request")
+    return parser.parse_args()
+
 if __name__ == "__main__":
-    hashtags = fetch_recent_hashtags()
+    args = parse_args()
+
+    if args.input:
+        hashtags = load_hashtags_from_export(args.input)
+    else:
+        hashtags = fetch_recent_hashtags(query=args.query, max_results=args.max_results)
 
     if hashtags:
         print("🔝 Sample Hashtags Found:")
         for h in hashtags[:10]:   # show top 10
             print(h)
         
-        save_to_csv(hashtags)
-        print("\n✅ Hashtags saved to recent_hashtags.csv")
+        save_to_csv(hashtags, args.output)
+        print(f"\n✅ Hashtags saved to {args.output}")
     else:
         print("⚠ No hashtags found or API access issue.")
